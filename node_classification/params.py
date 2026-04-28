@@ -34,6 +34,7 @@ def parse_args():
     parser.add_argument('--selfloop', default=0, type=int, help='indicating using self-loop or not')
     parser.add_argument('--gnn_layer', default=3, type=int, help='number of gnn iterations')
     parser.add_argument('--gt_layer', default=4, type=int, help='number of graph transformer layers')
+    parser.add_argument('--directed_mode', default=0, type=int, help='use directed tokenizer with outgoing/incoming adjacency')
     parser.add_argument('--proj_method', default='svd', type=str, help='initial projection method')
     parser.add_argument('--mask', default='trn', type=str, help='indicating which mask strategy to apply')
     parser.add_argument('--loss', default='ce', type=str, help='loss function')

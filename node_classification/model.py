@@ -95,7 +95,13 @@ class TopoEncoder(nn.Module):
         if args.gnn_layer == 0:
             embeds_list.append(embeds)
         for i in range(args.gnn_layer):
-            embeds = t.spmm(adj, embeds)
+            if isinstance(adj, tuple):
+                adj_out, adj_in = adj
+                out_embeds = t.spmm(adj_out, embeds)
+                in_embeds = t.spmm(adj_in, embeds)
+                embeds = out_embeds + in_embeds
+            else:
+                embeds = t.spmm(adj, embeds)
             embeds_list.append(embeds)
         embeds = sum(embeds_list)
         # embeds = t.concat([embeds_list[-1][:user_num], embeds_list[-2][user_num:]], dim=0)
@@ -261,9 +267,12 @@ class OpenGraph(nn.Module):
     def cal_loss(self, batch_data, adj, initial_projector):
         ancs, poss, negs = batch_data
         with t.no_grad():
-            masked_adj = self.masker(adj, (ancs.to(args.devices[0]), (poss.to(args.devices[0]))))
             initial_embeds = initial_projector()
-            topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
+            if isinstance(adj, tuple):
+                topo_embeds = self.topoEncoder(adj, initial_embeds).to(args.devices[1])
+            else:
+                masked_adj = self.masker(adj, (ancs.to(args.devices[0]), (poss.to(args.devices[0]))))
+                topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
         ancs, poss, negs = ancs.to(args.devices[1]), poss.to(args.devices[1]), negs.to(args.devices[1])
         input_seq = t.concat([ancs, poss, negs])
         input_seq = topo_embeds[input_seq]
@@ -292,9 +301,12 @@ class OpenGraph(nn.Module):
         poss = labels + adj.shape[0] - args.class_num
         negs = t.from_numpy(np.array(list(range(args.class_num)))).to(t.int64).cuda() + adj.shape[0] - args.class_num
         with t.no_grad():
-            masked_adj = self.masker(adj, (ancs.to(args.devices[0]), (poss.to(args.devices[0]))))
             initial_embeds = initial_projector()
-            topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
+            if isinstance(adj, tuple):
+                topo_embeds = self.topoEncoder(adj, initial_embeds).to(args.devices[1])
+            else:
+                masked_adj = self.masker(adj, (ancs.to(args.devices[0]), (poss.to(args.devices[0]))))
+                topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
         ancs, poss, negs = ancs.to(args.devices[1]), poss.to(args.devices[1]), negs.to(args.devices[1])
         input_seq = t.concat([ancs, poss, negs])
         input_seq = topo_embeds[input_seq]

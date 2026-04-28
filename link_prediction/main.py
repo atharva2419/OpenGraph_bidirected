@@ -119,9 +119,7 @@ class Exp:
             ancs = ancs[0].long()
             poss = poss[0].long()
             negs = negs[0].long()
-            adj = self.multi_handler.trn_handlers[adj_idx].torch_adj
-            if args.cache_adj == 0:
-                adj = adj.to(args.devices[0])
+            adj = self.multi_handler.trn_handlers[adj_idx].get_model_adj()
             initial_projector = self.multi_handler.trn_handlers[adj_idx].initial_projector
             if args.cache_proj == 0:
                 initial_projector = initial_projector.to(args.devices[0])
@@ -167,9 +165,7 @@ class Exp:
                 trn_masks = tst_loader.dataset.csrmat[numpy_usrs].tocoo()
                 cand_size = trn_masks.shape[1]
                 trn_masks = t.from_numpy(np.stack([trn_masks.row, trn_masks.col], axis=0)).long().cuda()
-                adj = tst_handler.torch_adj
-                if args.cache_adj == 0:
-                    adj = adj.to(args.devices[0])
+                adj = tst_handler.get_model_adj()
                 initial_projector = tst_handler.initial_projector#.cuda()
                 if args.cache_proj == 0:
                     initial_projector = initial_projector.to(args.devices[0])

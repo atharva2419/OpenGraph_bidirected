@@ -99,9 +99,7 @@ class Exp:
             steps = max(ep_tstnum // args.tst_batch, 1)
             for i, batch_data in enumerate(tst_loader):
                 nodes, labels = list(map(lambda x: x.long().to(args.devices[1]), batch_data))
-                adj = tst_handler.torch_adj
-                if args.cache_adj == 0:
-                    adj = adj.to(args.devices[0])
+                adj = tst_handler.get_model_adj()
                 initial_projector = tst_handler.initial_projector
                 if args.cache_proj == 0:
                     initial_projector = initial_projector.to(args.devices[0])

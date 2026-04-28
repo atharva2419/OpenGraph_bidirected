@@ -131,6 +131,26 @@ class DataHandler:
             shape = t.Size(mat.shape)
             return t.sparse.FloatTensor(idxs, vals, shape), asym_adj
 
+    def make_directed_torch_adj(self, mat):
+        if mat.shape[0] != mat.shape[1]:
+            # Keep original behavior for bipartite settings.
+            torch_adj, asym_adj = self.make_torch_adj(mat)
+            return torch_adj, asym_adj, asym_adj
+        if args.selfloop == 1:
+            mat = (mat + sp.eye(mat.shape[0])) * 1.0
+        mat_out = self.normalize_adj(mat.tocoo())
+        mat_in = self.normalize_adj(mat.transpose().tocoo())
+
+        out_indices = t.from_numpy(np.vstack([mat_out.row, mat_out.col]).astype(np.int64))
+        out_values = t.from_numpy(mat_out.data.astype(np.float32))
+        in_indices = t.from_numpy(np.vstack([mat_in.row, mat_in.col]).astype(np.int64))
+        in_values = t.from_numpy(mat_in.data.astype(np.float32))
+        shape = t.Size(mat_out.shape)
+
+        out_adj = t.sparse.FloatTensor(out_indices, out_values, shape)
+        in_adj = t.sparse.FloatTensor(in_indices, in_values, shape)
+        return out_adj, out_adj, in_adj
+
     def load_data(self):
         self.adj = self.load_one_file(self.adj_file)
         self.labels = self.load_feats(self.label_file)
@@ -144,9 +164,14 @@ class DataHandler:
         self.node_num = self.adj.shape[0]
         print('Dataset: {data_name}, Node num: {node_num}, Edge num: {edge_num}'.format(data_name=self.data_name, node_num=self.node_num, edge_num=self.adj.nnz))
 
-        self.torch_adj, self.asym_adj = self.make_torch_adj(self.adj)
+        if args.directed_mode and self.adj.shape[0] == self.adj.shape[1]:
+            self.torch_adj, self.asym_adj, self.asym_adj_in = self.make_directed_torch_adj(self.adj)
+        else:
+            self.torch_adj, self.asym_adj = self.make_torch_adj(self.adj)
+            self.asym_adj_in = self.asym_adj
         if args.cache_proj:
             self.asym_adj = self.asym_adj.to(args.devices[0])
+            self.asym_adj_in = self.asym_adj_in.to(args.devices[0])
         if args.cache_adj:
             self.torch_adj = self.torch_adj.to(args.devices[0])
 
@@ -161,6 +186,15 @@ class DataHandler:
 
         trn_data = NodeData(self.labels, self.trn_mask)
         self.trn_loader = data.DataLoader(trn_data, batch_size=args.batch, shuffle=True, num_workers=0)
+
+    def get_model_adj(self):
+        if args.directed_mode and self.adj.shape[0] == self.adj.shape[1]:
+            if args.cache_adj:
+                return (self.torch_adj, self.asym_adj_in)
+            return (self.torch_adj.to(args.devices[0]), self.asym_adj_in.to(args.devices[0]))
+        if args.cache_adj:
+            return self.torch_adj
+        return self.torch_adj.to(args.devices[0])
 
 
 class NodeData(data.Dataset):
