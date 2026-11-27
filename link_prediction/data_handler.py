@@ -125,6 +125,30 @@ class DataHandler:
             shape = t.Size(mat.shape)
             return t.sparse.FloatTensor(idxs, vals, shape), asym_adj
 
+    def directed_normalize_adj(self, mat):
+        """Symmetric directed normalization: A_out = D_out^-1/2 A D_in^-1/2.
+
+        Row i of A_out is nonzero exactly where i -> j (j is an out-neighbor of i),
+        so `A_out @ h` makes node i aggregate from its out-neighbors. The matching
+        incoming operator is its transpose, A_in = A_out^T = D_in^-1/2 A^T D_out^-1/2,
+        which makes node i aggregate from its in-neighbors. Keeping the two channels
+        as exact transposes makes their direction semantics unambiguous.
+        """
+        mat = mat.tocoo()
+        out_degree = np.array(mat.sum(axis=1)).reshape(-1)   # out-degree (row sums)
+        in_degree = np.array(mat.sum(axis=0)).reshape(-1)    # in-degree (col sums)
+        d_out_inv = np.power(out_degree, -0.5)
+        d_in_inv = np.power(in_degree, -0.5)
+        d_out_inv[np.isinf(d_out_inv)] = 0.0
+        d_in_inv[np.isinf(d_in_inv)] = 0.0
+        a_out = sp.diags(d_out_inv).dot(mat).dot(sp.diags(d_in_inv)).tocoo()
+        return a_out
+
+    def _coo_to_torch_sparse(self, mat):
+        indices = t.from_numpy(np.vstack([mat.row, mat.col]).astype(np.int64))
+        values = t.from_numpy(mat.data.astype(np.float32))
+        return t.sparse.FloatTensor(indices, values, t.Size(mat.shape))
+
     def make_directed_torch_adj(self, mat):
         if mat.shape[0] != mat.shape[1]:
             # Keep original behavior for bipartite settings.
@@ -132,17 +156,11 @@ class DataHandler:
             return torch_adj, asym_adj, asym_adj
         if args.selfloop == 1:
             mat = (mat + sp.eye(mat.shape[0])) * 1.0
-        mat_out = self.normalize_adj(mat.tocoo())
-        mat_in = self.normalize_adj(mat.transpose().tocoo())
+        a_out = self.directed_normalize_adj(mat)
+        a_in = a_out.transpose().tocoo()  # A_in = A_out^T (aggregate from in-neighbors)
 
-        out_indices = t.from_numpy(np.vstack([mat_out.row, mat_out.col]).astype(np.int64))
-        out_values = t.from_numpy(mat_out.data.astype(np.float32))
-        in_indices = t.from_numpy(np.vstack([mat_in.row, mat_in.col]).astype(np.int64))
-        in_values = t.from_numpy(mat_in.data.astype(np.float32))
-        shape = t.Size(mat_out.shape)
-
-        out_adj = t.sparse.FloatTensor(out_indices, out_values, shape)
-        in_adj = t.sparse.FloatTensor(in_indices, in_values, shape)
+        out_adj = self._coo_to_torch_sparse(a_out)
+        in_adj = self._coo_to_torch_sparse(a_in)
         return out_adj, out_adj, in_adj
 
     def load_data(self):

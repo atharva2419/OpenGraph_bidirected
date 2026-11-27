@@ -90,6 +90,25 @@ class TopoEncoder(nn.Module):
         self.layer_norm = nn.LayerNorm(args.latdim, elementwise_affine=False)#, dtype=t.bfloat16)
 
     
+    def fuse_directions(self, out_embeds, in_embeds):
+        """Combine outgoing- and incoming-neighborhood aggregations.
+
+        The tokenizer is run under torch.no_grad() (frozen by design), so fusion
+        is a fixed hyperparameter rather than a learned one:
+          - 'sum'   : A_out h + A_in h            (original directed behavior)
+          - 'mean'  : 0.5 (A_out h + A_in h)
+          - 'alpha' : a A_out h + (1 - a) A_in h  (a = args.dir_alpha, sweepable)
+        """
+        fusion = getattr(args, 'dir_fusion', 'sum')
+        if fusion == 'sum':
+            return out_embeds + in_embeds
+        if fusion == 'mean':
+            return 0.5 * (out_embeds + in_embeds)
+        if fusion == 'alpha':
+            a = args.dir_alpha
+            return a * out_embeds + (1.0 - a) * in_embeds
+        raise Exception(f'Unrecognized dir_fusion: {fusion}')
+
     def forward(self, adj, embeds):
         embeds = self.layer_norm(embeds)
         embeds_list = []
@@ -100,7 +119,7 @@ class TopoEncoder(nn.Module):
                 adj_out, adj_in = adj
                 out_embeds = t.spmm(adj_out, embeds)
                 in_embeds = t.spmm(adj_in, embeds)
-                embeds = out_embeds + in_embeds
+                embeds = self.fuse_directions(out_embeds, in_embeds)
             else:
                 embeds = t.spmm(adj, embeds)
             embeds_list.append(embeds)

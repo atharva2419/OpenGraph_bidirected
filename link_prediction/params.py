@@ -35,6 +35,8 @@ def parse_args():
     parser.add_argument('--gnn_layer', default=3, type=int, help='number of gnn iterations')
     parser.add_argument('--gt_layer', default=4, type=int, help='number of graph transformer layers')
     parser.add_argument('--directed_mode', default=0, type=int, help='use directed tokenizer with outgoing/incoming adjacency')
+    parser.add_argument('--dir_fusion', default='sum', type=str, help="how to fuse out/in channels in directed mode: 'sum', 'mean', or 'alpha'")
+    parser.add_argument('--dir_alpha', default=0.5, type=float, help="weight on the outgoing channel when --dir_fusion alpha (in-channel gets 1-alpha)")
     parser.add_argument('--proj_method', default='svd', type=str, help='initial projection method')
     parser.add_argument('--mask', default='trn', type=str, help='indicating which mask strategy to apply')
     parser.add_argument('--loss', default='ce', type=str, help='loss function')

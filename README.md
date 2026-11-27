@@ -20,8 +20,16 @@ When `--directed_mode 1` is set on a **square** adjacency matrix:
 | `A_out` | Normalized adjacency of original directed edges |
 | `A_in` | Normalized adjacency of `A^T` (incoming edges) |
 
-- New helper: `make_directed_torch_adj()`
+where the two channels use a **clean, unambiguous directed normalization**:
+
+```
+A_out = D_out^-1/2 · A · D_in^-1/2      (row i aggregates from i's out-neighbors)
+A_in  = A_out^T = D_in^-1/2 · A^T · D_out^-1/2   (row i aggregates from i's in-neighbors)
+```
+
+- New helpers: `directed_normalize_adj()` and `make_directed_torch_adj()`
 - New accessor: `get_model_adj()` returns `(A_out, A_in)` in directed mode, or a single adjacency otherwise
+- The two channels are **exact transposes**, so their direction semantics are well defined (earlier drafts reused the undirected `normalize_adj`, which transposes internally and used a single degree vector on both sides — that quietly swapped/mismatched the channels)
 - Bipartite / rectangular matrices still use the original OpenGraph path unchanged
 
 ### 2. Directed graph tokenizer (`model.py` → `TopoEncoder`)
@@ -29,16 +37,20 @@ When `--directed_mode 1` is set on a **square** adjacency matrix:
 Each GNN smoothing step aggregates both directions:
 
 ```
-h^(l+1) = A_out · h^(l) + A_in · h^(l)
+h^(l+1) = fuse( A_out · h^(l) , A_in · h^(l) )
 ```
 
-Layer outputs are still summed across depths as in the original design. The rest of the stack (initial projector, graph transformer, losses) is unchanged unless noted below.
+The fusion is configurable (see `--dir_fusion` below). Layer outputs are still summed across depths as in the original design. The rest of the stack (initial projector, graph transformer, losses) is unchanged unless noted below.
 
-### 3. New flag
+> **Note on the frozen tokenizer.** OpenGraph runs the `TopoEncoder` inside `torch.no_grad()` — the tokenizer is a *frozen* feature extractor (its only parameter is a non-affine `LayerNorm`). Fusion is therefore a **fixed hyperparameter**, not a learned one. True learnable fusion (per-node/per-layer `α`, or a concat→linear projection) requires un-freezing the tokenizer, which is a larger change — see *Planned extensions*.
+
+### 3. New flags
 
 | Argument | Default | Description |
 |----------|---------|-------------|
 | `--directed_mode` | `0` | `1` = use `(A_out, A_in)`; `0` = original behavior |
+| `--dir_fusion` | `sum` | how to combine channels: `sum` (`A_out h + A_in h`), `mean`, or `alpha` |
+| `--dir_alpha` | `0.5` | weight on the outgoing channel when `--dir_fusion alpha` (incoming gets `1-alpha`) |
 
 Added in both `node_classification/params.py` and `link_prediction/params.py`.
 
@@ -86,20 +98,43 @@ Unzip dataset archives under `datasets/` as needed. Download upstream pre-traine
 
 ## Usage
 
+### Preparing directed datasets (Cornell / Wisconsin / Texas)
+
+The bundled `cora` / `citeseer` / `pubmed` pickles are **symmetrized**, so they carry
+no directional signal. Use the WebKB datasets, which are genuinely directed and
+heterophilous. A helper script downloads them (from the canonical geom-gcn release)
+and writes them in OpenGraph's pickle format with the directed graph block preserved
+and class nodes appended:
+
+```bash
+cd node_classification
+python prepare_webkb.py                    # cornell, wisconsin, texas (split 0)
+python prepare_webkb.py --split 3          # use a different geom-gcn split (0..9)
+```
+
+This creates `datasets/<name>/{adj_-1.pkl, label.pkl, mask_-1.pkl}`.
+
+> **Note:** `node_classification/main.py` performs **zero-shot inference only** (no
+> training loop) — it requires a pre-trained checkpoint via `--load_model`. Train in
+> `link_prediction/` if you want a directed-pretrained model.
+
 ### Node classification (directed mode)
 
 From the repo root:
 
 ```bash
 cd node_classification
-python main.py --tstdata <dataset_name> --directed_mode 1
+python main.py --load_model pretrn_gen1 --tstdata <dataset_name> --directed_mode 1 --epoch 0
 ```
 
-Example datasets with directed structure (after preparing `adj_-1.pkl`, `label.pkl`, `mask_-1.pkl` under `datasets/<name>/`):
+Example directed datasets (after running `prepare_webkb.py`):
 
 ```bash
-python main.py --tstdata cornell --directed_mode 1
-python main.py --tstdata wisconsin --directed_mode 1
+python main.py --load_model pretrn_gen1 --tstdata cornell  --directed_mode 1 --epoch 0
+python main.py --load_model pretrn_gen1 --tstdata wisconsin --directed_mode 1 --epoch 0
+
+# sweep the out/in balance
+python main.py --load_model pretrn_gen1 --tstdata cornell --directed_mode 1 --dir_fusion alpha --dir_alpha 0.7 --epoch 0
 ```
 
 Optional: load an upstream checkpoint (undirected pretrain; directed mode still applies at test time):
@@ -144,7 +179,7 @@ For research comparisons, report both settings on the same splits so gains are a
 
 Not implemented here yet; natural next steps for signed or richer directed GFM work:
 
-- Learnable fusion: `h' = α ⊙ (A_out h) + (1-α) ⊙ (A_in h)` with per-node or per-layer `α`
+- Learnable fusion: `h' = α ⊙ (A_out h) + (1-α) ⊙ (A_in h)` with per-node or per-layer `α`, or a `concat → linear` projection. **Requires un-freezing the `TopoEncoder`** (remove the `torch.no_grad()` around it in `cal_loss*`) so the fusion parameters receive gradients; the current fixed-`α` knob (`--dir_fusion alpha`) is the frozen-tokenizer-compatible version
 - Direction-aware edge masking (mask `(u,v)` without removing `(v,u)`)
 - Signed directed channels: `A_out^+`, `A_in^+`, `A_out^-`, `A_in^-`
 - Directed SVD / dual initial projectors for `A_out` and `A_in`

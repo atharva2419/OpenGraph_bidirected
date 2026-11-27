@@ -1,0 +1,12 @@
+# Python
+__pycache__/
+*.pyc
+
+# Checkpoints (download upstream weights per Models/readme; pretrn_gen1.mod is >100MB)
+Models/*.mod
+
+# Scratch runs saved under the default --save_path 'tem'
+History/tem.his
+
+# Local tool settings
+.claude/settings.local.json
