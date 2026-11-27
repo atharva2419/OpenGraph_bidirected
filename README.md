@@ -57,7 +57,11 @@ Added in both `node_classification/params.py` and `link_prediction/params.py`.
 ### 4. Training / inference wiring
 
 - `main.py` in both tasks calls `handler.get_model_adj()` instead of reading `torch_adj` directly
-- In directed mode, edge masking during loss computation is **skipped** (the existing masker assumes one adjacency matrix). Full-graph topology encoding is used for the topo encoder in that path
+- In directed mode, training uses **direction-aware edge masking** (`Masker.mask_directed`). The target edges of each batch are removed from the graph the tokenizer sees, so the model cannot read the answer off the input; the remaining graph is then renormalized as `A_out = D_out^-1/2 A D_in^-1/2`, `A_in = A_out^T`
+  - Link prediction (`cal_loss`): only `u→v` is hidden; a reverse edge `v→u` stays visible, since it is a separate fact
+  - Node classification (`cal_loss_node`): node↔class-node links are undirected by construction, so both directions are hidden
+  - `--mask_method none` disables masking (this reproduces the earlier, leaky behaviour); `--mask_method random` drops random edges before renormalizing
+  - Evaluation never masks
 
 ### 5. Backward compatibility
 
@@ -180,7 +184,6 @@ For research comparisons, report both settings on the same splits so gains are a
 Not implemented here yet; natural next steps for signed or richer directed GFM work:
 
 - Learnable fusion: `h' = α ⊙ (A_out h) + (1-α) ⊙ (A_in h)` with per-node or per-layer `α`, or a `concat → linear` projection. **Requires un-freezing the `TopoEncoder`** (remove the `torch.no_grad()` around it in `cal_loss*`) so the fusion parameters receive gradients; the current fixed-`α` knob (`--dir_fusion alpha`) is the frozen-tokenizer-compatible version
-- Direction-aware edge masking (mask `(u,v)` without removing `(v,u)`)
 - Signed directed channels: `A_out^+`, `A_in^+`, `A_out^-`, `A_in^-`
 - Directed SVD / dual initial projectors for `A_out` and `A_in`
 

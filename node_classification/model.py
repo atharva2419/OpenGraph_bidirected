@@ -228,6 +228,41 @@ class Masker(nn.Module):
         elif args.mask_method == 'random':
             return self._random_mask_edge(adj)
     
+    def mask_directed(self, adj_out, edges, symmetric=False):
+        """Direction-aware masking for directed mode. Returns (A_out, A_in).
+
+        `adj_out` is the normalized outgoing adjacency; only its sparsity pattern
+        is used. The picked training edges are removed from that pattern, which is
+        then renormalized as A_out = D_out^-1/2 A D_in^-1/2 (what `_normalize_adj`
+        computes) with A_in = A_out^T.
+
+        symmetric=False (link prediction): only u->v is hidden. A reverse edge
+        v->u is a separate fact the model may legitimately see.
+        symmetric=True (node classification): the node<->class-node link is
+        undirected by construction, so both directions are hidden.
+        """
+        if args.mask_method is None or args.mask_method == 'none':
+            masked = adj_out
+        elif args.mask_method == 'trn':
+            adj_out = adj_out.coalesce()
+            col_num = adj_out.shape[1]
+            rows, cols = adj_out.indices()
+            pck_rows, pck_cols = edges
+            pck_hashvals = pck_rows * col_num + pck_cols
+            if symmetric:
+                pck_hashvals = t.concat([pck_hashvals, pck_cols * col_num + pck_rows])
+            # isin (rather than _mask_by_linear) so picked pairs that are not
+            # graph edges can never be added to the graph.
+            keep = t.logical_not(t.isin(rows * col_num + cols, pck_hashvals))
+            idxs = t.stack([rows[keep], cols[keep]], dim=0)
+            vals = t.ones(idxs.shape[1], dtype=t.float32, device=idxs.device)
+            masked = self._normalize_adj(t.sparse_coo_tensor(idxs, vals, adj_out.shape))
+        elif args.mask_method == 'random':
+            masked = self._random_mask_edge(adj_out)
+        else:
+            raise Exception(f'Unrecognized mask_method: {args.mask_method}')
+        return masked, masked.t().coalesce()
+
     def _mask_by_cross(self, hashvals, pck_hashvals):
         for i in range(args.batch * 2 // args.mask_bat):
             bat_pck_hashvals = pck_hashvals[i * args.mask_bat: (i+1) * args.mask_bat]
@@ -288,7 +323,9 @@ class OpenGraph(nn.Module):
         with t.no_grad():
             initial_embeds = initial_projector()
             if isinstance(adj, tuple):
-                topo_embeds = self.topoEncoder(adj, initial_embeds).to(args.devices[1])
+                # Hide the target edges u->v so the tokenizer cannot see the answer.
+                masked_adj = self.masker.mask_directed(adj[0], (ancs.to(args.devices[0]), poss.to(args.devices[0])), symmetric=False)
+                topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
             else:
                 masked_adj = self.masker(adj, (ancs.to(args.devices[0]), (poss.to(args.devices[0]))))
                 topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
@@ -317,12 +354,15 @@ class OpenGraph(nn.Module):
 
     def cal_loss_node(self, batch_data, adj, initial_projector):
         ancs, labels = batch_data
-        poss = labels + adj.shape[0] - args.class_num
-        negs = t.from_numpy(np.array(list(range(args.class_num)))).to(t.int64).cuda() + adj.shape[0] - args.class_num
+        node_num = adj[0].shape[0] if isinstance(adj, tuple) else adj.shape[0]
+        poss = labels + node_num - args.class_num
+        negs = t.from_numpy(np.array(list(range(args.class_num)))).to(t.int64).cuda() + node_num - args.class_num
         with t.no_grad():
             initial_embeds = initial_projector()
             if isinstance(adj, tuple):
-                topo_embeds = self.topoEncoder(adj, initial_embeds).to(args.devices[1])
+                # Class-node links are undirected by construction: hide both directions.
+                masked_adj = self.masker.mask_directed(adj[0], (ancs.to(args.devices[0]), poss.to(args.devices[0])), symmetric=True)
+                topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
             else:
                 masked_adj = self.masker(adj, (ancs.to(args.devices[0]), (poss.to(args.devices[0]))))
                 topo_embeds = self.topoEncoder(masked_adj, initial_embeds).to(args.devices[1])
